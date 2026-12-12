@@ -8071,10 +8071,12 @@ async def post_init(application: Application):
 
 def main():
     init_database()
-    threading.Thread(target=run_flask, daemon=True).start()
 
     application = Application.builder().token(TOKEN).build()
+    # Маршруты Flask нужно добавить ДО запуска сервера: после первого запроса
+    # (например, проверки Render по HEAD /) Flask не принимает новые route.
     tts_relay.register(application, flask_app, is_developer)
+    threading.Thread(target=run_flask, daemon=True).start()
 
     application.add_handler(CommandHandler("start", start))
     application.add_handler(CommandHandler("help", help_command))
