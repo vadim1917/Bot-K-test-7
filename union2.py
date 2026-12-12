@@ -43,6 +43,7 @@ import chess_board_img  # картинка шахматной доски (chess_
 import durak_game  # карточный «Дурак» (durak_game.py лежит рядом с ботом)
 import durak_img  # картинка стола «Дурака» (durak_img.py лежит рядом с ботом; нужен Pillow)
 import durak_group  # «Дурак» для группы на 2-4 игрока (durak_group.py лежит рядом с ботом)
+import tts_relay  # озвучка сообщений на ПК (tts_relay.py лежит рядом с ботом)
 user_animation_lock = {}
 
 # ==================== ПРОГРЕССИВНЫЙ АНТИСПАМ (БАНЫ) ====================
@@ -7530,33 +7531,16 @@ async def build_leave_remark() -> str:
     return random.choice(LEAVE_FALLBACK_LINES)
 
 
-async def chat_member_leave_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """Участник сам вышел из группы — пишем уведомление в стиле Амадеус + стикер."""
-    if not LEAVE_NOTICE_ENABLED:
-        return
-    cmu = update.chat_member
-    if not cmu:
-        return
-    chat = cmu.chat
-    if chat.type not in ('group', 'supergroup') or chat.id not in ALLOWED_CHAT_IDS:
-        return
+# Чаты, где следим за ливами: разрешённые + те, куда выдаются пригласительные ссылки.
+LEAVE_WATCH_CHAT_IDS = set(ALLOWED_CHAT_IDS) | set(INVITE_CHAT_IDS)
 
-    old, new = cmu.old_chat_member, cmu.new_chat_member
-    target = new.user
-    if target.is_bot or new.status != ChatMember.LEFT:
-        return
-    was_member = (
-        old.status in (ChatMember.MEMBER, ChatMember.ADMINISTRATOR, ChatMember.OWNER)
-        or (old.status == ChatMember.RESTRICTED and getattr(old, 'is_member', False))
-    )
-    if not was_member:
-        return
-    # Если статус поменял кто-то другой (кик/удаление) — это не лив, молчим.
-    if cmu.from_user and cmu.from_user.id != target.id:
-        return
 
+async def _announce_leave(context: ContextTypes.DEFAULT_TYPE, chat, target, source: str):
+    """Общая часть: антидубли, антирейд, сообщение «Соединение разорвано» + стикер.
+    Вызывается и из chat_member-апдейта, и из служебного сообщения «участник вышел»."""
     now = time.time()
     if now - _leave_dedupe.get((chat.id, target.id), 0) < 15:
+        logger.info(f"[лив/{source}] дубль для {target.id} в чате {chat.id} — пропуск")
         return
     _leave_dedupe[(chat.id, target.id)] = now
     if len(_leave_dedupe) > 500:
@@ -7578,6 +7562,7 @@ async def chat_member_leave_callback(update: Update, context: ContextTypes.DEFAU
     text = f"<code>&gt; Соединение разорвано:</code> {who}\n\n{_html_escape(remark)}"
     try:
         await context.bot.send_message(chat_id=chat.id, text=text, parse_mode='HTML')
+        logger.info(f"[лив/{source}] уведомление о {target.id} отправлено в чат {chat.id}")
     except TelegramError as e:
         logger.warning(f"Не удалось отправить уведомление о ливе в чат {chat.id}: {e}")
         return
@@ -7586,6 +7571,85 @@ async def chat_member_leave_callback(update: Update, context: ContextTypes.DEFAU
             await context.bot.send_sticker(chat_id=chat.id, sticker=random.choice(LEAVE_STICKERS))
         except TelegramError as e:
             logger.warning(f"Не удалось отправить стикер о ливе: {e}")
+
+
+async def chat_member_leave_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Способ 1: апдейт chat_member (Telegram шлёт его только если бот — админ группы)."""
+    if not LEAVE_NOTICE_ENABLED:
+        return
+    cmu = update.chat_member
+    if not cmu:
+        return
+    chat = cmu.chat
+    old, new = cmu.old_chat_member, cmu.new_chat_member
+    target = new.user
+    logger.info(f"[лив/chat_member] чат {chat.id}: {target.id} {old.status} -> {new.status}")
+    if chat.type not in ('group', 'supergroup') or chat.id not in LEAVE_WATCH_CHAT_IDS:
+        if new.status == ChatMember.LEFT:
+            logger.info(f"[лив/chat_member] чат {chat.id} не входит в ALLOWED_CHAT_IDS/INVITE_CHAT_IDS — молчу")
+        return
+    if target.is_bot or new.status != ChatMember.LEFT:
+        return
+    was_member = (
+        old.status in (ChatMember.MEMBER, ChatMember.ADMINISTRATOR, ChatMember.OWNER)
+        or (old.status == ChatMember.RESTRICTED and getattr(old, 'is_member', False))
+    )
+    if not was_member:
+        return
+    # Если статус поменял кто-то другой (кик/удаление) — это не лив, молчим.
+    if cmu.from_user and cmu.from_user.id != target.id:
+        return
+    await _announce_leave(context, chat, target, "chat_member")
+
+
+async def leave_service_message_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Способ 2 (запасной): служебное сообщение «участник вышел из группы».
+    Работает без прав админа. Если Telegram прислал оба апдейта — дубль отсекается в _announce_leave."""
+    if not LEAVE_NOTICE_ENABLED:
+        return
+    msg = update.effective_message
+    if not msg or not msg.left_chat_member:
+        return
+    chat = msg.chat
+    target = msg.left_chat_member
+    logger.info(f"[лив/service] чат {chat.id}: вышел/удалён {target.id}, автор действия {msg.from_user.id if msg.from_user else None}")
+    if chat.type not in ('group', 'supergroup') or chat.id not in LEAVE_WATCH_CHAT_IDS:
+        logger.info(f"[лив/service] чат {chat.id} не входит в ALLOWED_CHAT_IDS/INVITE_CHAT_IDS — молчу")
+        return
+    if target.is_bot:
+        return
+    # Если убрал кто-то другой (кик) — это не лив.
+    if msg.from_user and msg.from_user.id != target.id:
+        return
+    await _announce_leave(context, chat, target, "service")
+
+
+async def check_leave_notice_rights(application: Application):
+    """На старте проверяем, админ ли бот в наблюдаемых чатах, и пишем разработчикам, если нет."""
+    if not LEAVE_NOTICE_ENABLED:
+        return
+    await asyncio.sleep(5)
+    not_admin = []
+    for chat_id in sorted(LEAVE_WATCH_CHAT_IDS):
+        try:
+            me = await application.bot.get_chat_member(chat_id, application.bot.id)
+            if me.status not in (ChatMember.ADMINISTRATOR, ChatMember.OWNER):
+                not_admin.append((chat_id, me.status))
+        except TelegramError as e:
+            logger.warning(f"[лив] не удалось проверить права бота в чате {chat_id}: {e}")
+    if not_admin:
+        lines = "\n".join(f"{cid} (статус бота: {st})" for cid, st in not_admin)
+        logger.warning(f"[лив] бот не админ в чатах:\n{lines}")
+        for dev_id in DEVELOPER_IDS:
+            try:
+                await application.bot.send_message(
+                    chat_id=dev_id,
+                    text=("Бот не админ в этих чатах, поэтому апдейты chat_member (уведомления о ливе) "
+                          "оттуда не приходят. Работает только запасной способ по служебным сообщениям "
+                          "Telegram, а он молчит в больших группах со скрытыми входами/выходами:\n" + lines),
+                )
+            except TelegramError:
+                pass
 
 
 # ==================== ЗАЯВКА НА ПОСТ АДМИНИСТРАТОРА ====================
@@ -7919,6 +7983,10 @@ async def admin_apps_command(update: Update, context: ContextTypes.DEFAULT_TYPE)
 
 # ==================== ЗАГРУЗКА АНКЕТНИКОВ ПРИ СТАРТЕ ====================
 async def load_anketniks():
+    # Запасной список из .env (ANKETNIK_IDS=1,2,3): работает, даже если БД недоступна и бот на памяти.
+    for _x in os.getenv('ANKETNIK_IDS', '').split(','):
+        if _x.strip().lstrip('-').isdigit():
+            anketnik_ids.add(int(_x.strip()))
     session = SessionLocal()
     try:
         users = session.query(User).filter_by(is_anketnik=True).all()
@@ -7997,6 +8065,7 @@ async def post_init(application: Application):
     asyncio.create_task(cleanup_inactive_users_loop())
     asyncio.create_task(cleanup_anketa_disputes_loop())
     asyncio.create_task(cleanup_dgroup_loop())
+    asyncio.create_task(check_leave_notice_rights(application))
     logger.info(f"Запущена фоновая очистка неактивных пользователей (порог: {INACTIVE_DAYS_THRESHOLD} дней).")
     logger.info("Запущена фоновая очистка просроченных споров по анкетам.")
 
@@ -8005,6 +8074,7 @@ def main():
     threading.Thread(target=run_flask, daemon=True).start()
 
     application = Application.builder().token(TOKEN).build()
+    tts_relay.register(application, flask_app, is_developer)
 
     application.add_handler(CommandHandler("start", start))
     application.add_handler(CommandHandler("help", help_command))
@@ -8021,7 +8091,8 @@ def main():
     application.add_handler(CommandHandler("feedback", feedback))
     application.add_handler(CommandHandler(["admin_apply", "adminka"], admin_apply))
     application.add_handler(CommandHandler("admin_apps", admin_apps_command))
-    application.add_handler(ChatMemberHandler(chat_member_leave_callback, ChatMemberHandler.CHAT_MEMBER))
+    application.add_handler(ChatMemberHandler(chat_member_leave_callback, ChatMemberHandler.CHAT_MEMBER), group=-1)
+    application.add_handler(MessageHandler(filters.StatusUpdate.LEFT_CHAT_MEMBER, leave_service_message_callback), group=-1)
     application.add_handler(CommandHandler("addanketnik", add_anketnik))
     application.add_handler(CommandHandler("resetcd", reset_anketa_cd))
     application.add_handler(CommandHandler("forcefacts", force_extract_facts))
