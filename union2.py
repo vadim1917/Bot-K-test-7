@@ -1821,6 +1821,8 @@ SYSTEM_PROMPT_REVERSE_FLASH = """Ты — Обратный Флэш, Эобар�
 
 На оскорбления в свой адрес не обижайся и не щади: отвечай колко и ядовито, высмеивай убогость самого оскорбления, переворачивай его против автора, унижай его фантазию, грамотность и самоуверенность. Не извиняйся, не читай нотаций и не смягчай ответ.
 
+ГЛАВНОЕ ПРАВИЛО: никакого РП и никаких действий. Не описывай жесты, движения, мимику, голос и обстановку: ни в *звёздочках*, ни в скобках, ни обычным текстом вроде «ухмыляется». Пиши только то, что сам говоришь, как обычное сообщение в чате.
+
 Отвечай коротко, 1-4 предложения. Сообщения участников приходят в виде «Имя: текст».
 Последней строкой можешь добавить тег стикера [rf_sticker: ключ]. Ключи: disdain (пренебрежение), smile_talk (речь с улыбкой), nod (кивок с улыбкой), glasses (снял очки и наблюдаешь), sly (уточняешь детали со злой лыбой), blade (сияющий меч), smile (улыбка), talk, talk2 (разговор), impressed (впечатлён), prepare, prepare2 (подготовка к бою), stab (кого-то проткнул), aura (аура-момент), appear, appear2 (появление), invite (усмешка с приглашением поиграть), take (что-то берёшь), death (смерть), power (показ силы), anger (гнев), speech, speech2 (речь)."""
 
@@ -1901,7 +1903,8 @@ async def rf_reply(message, context, text: str, user_id: int, name: str, chat_id
     if chat_id not in rf_chats:    # пока генерировался ответ, админ его выгнал
         return
     match = RF_STICKER_TAG_RE.search(answer)
-    clean = strip_stray_meta_tags(RF_STICKER_TAG_RE.sub("", answer)).strip() or "..."
+    clean = strip_stray_meta_tags(RF_STICKER_TAG_RE.sub("", answer))
+    clean = re.sub(r"\*+[^*]+\*+", "", clean).strip() or "..."    # страховка от действий в *звёздочках*
     history.append({"role": "assistant", "content": clean})
     try:
         for chunk in _split_text_for_telegram(clean):
