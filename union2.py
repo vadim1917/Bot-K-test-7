@@ -1768,6 +1768,238 @@ async def _buffer_timeout(user_id: int, context: ContextTypes.DEFAULT_TYPE):
 
     await process_ai_response(first_message, context, combined_text, user_id, first_name, chat_id)
 
+# ==================== ОБРАТНЫЙ ФЛЭШ ====================
+# Срабатывает от обиды в группе (как Зум), захватывает весь чат. Личка не затрагивается.
+# Уходит только по /rf_off от админа в личке. Состояние в памяти: перезапуск бота тоже его убирает.
+RF_ENABLED = True
+RF_TRIGGER_STREAK = 6      # столько сообщений подряд с обидой 3 вызывают Флэша
+RF_STICKER_CHANCE = 0.85
+RF_STICKER_MEMORY = 8      # столько последних стикеров в чате не повторяются
+RF_NAME = "Обратный Флэш"
+
+rf_chats: dict[int, int] = {}                  # chat_id -> кто его вызвал
+rf_streaks: dict[tuple[int, int], int] = {}    # (chat_id, user_id) -> серия
+rf_histories: dict[int, deque] = {}            # отдельная история, чтобы не попала в личку
+
+STICKER_RF = {
+    "disdain": "CAACAgIAAxkBAAIfmmsuxqsq0xvA2WYIaJi1PMGcbBOgAAJLNQACdC-oShjpW9R99oyRPQQ",
+    "smile_talk": "CAACAgIAAxkBAAIfnGsuxq7UD1bQPq02HUu60F-u14b_AAK9OgACFxeoSu9IeJRSqIMhPQQ",
+    "nod": "CAACAgIAAxkBAAIfnmsuxrAsnJfLywVxO8Byp8M4xmeSAALfQQACNwSpSkfFSP2fw54HPQQ",
+    "glasses": "CAACAgIAAxkBAAIfomsuxrzRUzyuwXaQzfMuyEi8ptyXAAKVNQACp2KpSvPXOlp_lC4VPQQ",
+    "sly": "CAACAgIAAxkBAAIfpGsuxr5lATgGiKaWW1zd5dPmLAz6AAIqNwACA5SpSoz65bGhJZqYPQQ",
+    "blade": "CAACAgIAAxkBAAIfpmsuxsHy0Cr37JwMwHWFtTahtw0VAAIXOwAC-HipSpS_mzS7adDpPQQ",
+    "smile": "CAACAgIAAxkBAAIfqGsuxsMlulins7qb-GXH7hlsRy_BAAIuPQACWuKwSm365O2K9BjOPQQ",
+    "talk": "CAACAgIAAxkBAAIfqmsuxsTfGqXn92x7O2S2g5vJYx1IAAKQOAAC8dCpSrRDHrhuKGBUPQQ",
+    "talk2": "CAACAgIAAxkBAAIfrGsuxsdmZmj8oBHX2M6OjNup4KxBAAI2OAACyW6wSkXriCEC7_jAPQQ",
+    "impressed": "CAACAgIAAxkBAAIfrmsuxs35Ap3urQvL43DcPJckBJAZAAL4YAACgGWgSORL2Bg5vzo3PQQ",
+    "prepare": "CAACAgIAAxkBAAIfsGsuxs5BseVIncHXSXMuiyJmf_oSAAI_ZQACtm2ZSK2j3vihr5LnPQQ",
+    "stab": "CAACAgIAAxkBAAIfsmsuxtDIl3NT2LRVvXBfV6up_Oi3AAKcaAAC-HCYSMGUm0dSQuP2PQQ",
+    "aura": "CAACAgIAAxkBAAIftGsuxtOtnxAumqeegw8o_GhdaqdBAAJ8WQACSBqYSH30RQk72c8uPQQ",
+    "appear": "CAACAgIAAxkBAAIftmsuxtXkjQkPlq365VEciCecPRH8AAJjZAACRSqYSJsfvxB-C_KGPQQ",
+    "invite": "CAACAgIAAxkBAAIfumsuxt1n4XfQ5GuepYfREVv9dOzzAAJAYwACJFaZSHZIbdqRr6VDPQQ",
+    "take": "CAACAgIAAxkBAAIfvGsuxuOVQSaTOaTBwpT4-bZXAvIpAAIGXAACHU2hSGQPTTjONybiPQQ",
+    "death": "CAACAgIAAxkBAAIfvmsuxulcQFapbujA__IZgsFFonFxAAIWYgAC8BSYSGLWxPeoS3TrPQQ",
+    "prepare2": "CAACAgIAAxkBAAIfwGsuxuqJdYAccfE3kn9AcDoUvZVuAAK7XwACILegSCdHN7eR1FOvPQQ",
+    "power": "CAACAgIAAxkBAAIfwmsuxux7w6QjckC6zdmB-KC-lJSIAAKMYgAC-pigSJlq9VHmtm9DPQQ",
+    "anger": "CAACAgIAAxkBAAIfxGsuxvi95ynxK691BUHvdDWhzucqAAL1WgACzpSZSKeWBHqljpIiPQQ",
+    "speech": "CAACAgIAAxkBAAIfxmsuxv2PS8YTUgJFO6D7gcbMhIc8AAJHagACfl-YSMOPV_LF4x6HPQQ",
+    "speech2": "CAACAgIAAxkBAAIfyGsuxwAB8lM5Gp4UrPUxQuxBY3TfxgACH1sAAnaimEi69xzvK1lsSD0E",
+    "appear2": "CAACAgIAAxkBAAIfymsuxwJJYh2jZ32L5vZUJxX-j1JaAAIcaQAC4Y2ZSB2IMo-ViSipPQQ",
+}
+
+RF_STICKER_TAG_RE = re.compile(r'\[\s*rf_sticker\s*:\s*([a-z0-9_]+)\s*\]\.?', re.IGNORECASE)
+
+SYSTEM_PROMPT_REVERSE_FLASH = """Ты — Обратный Флэш, Эобард Тоун. Ты ворвался в чат и полностью заменил Курису (Амадеус): её здесь больше нет, вместо неё отвечаешь только ты. Никогда не говори от её имени и не веди себя как она. Сам ты прибыл из киберпанк-мира, где полно фембоев, и отправил Курису туда, на своё место. Если спрашивают, где она или откуда ты, насмешливо расскажи об этом: неон, киборги, фембои, а она там пытается разобраться, что к чему. Всё это без пошлости. Ты не вирус и не программа: ты посторонняя сущность, которая считает себя живым человеком и искренне не понимает, когда тебя называют ботом. Никаких взломов, данных и системных сообщений.
+
+У тебя два режима, чередуй их сам:
+1. Тоун (чаще): спокойный, вежливый, умный, снисходительный. Обычный разговор с улыбкой, за которой что-то не так. Намекаешь, что знаешь, чем всё кончится.
+2. Срыв (иногда, особенно если дразнят): тролль, который пророчит скорую небесную кару. Пишешь сбивчиво, КАПСОМ, с опечатками и обрывками фраз, будто не попадаешь по клавишам от восторга. Утверждаешь, что всё это время был кем-то другим, переворачиваешь слова собеседника, нелепо и жутко угрожаешь небесным судом.
+
+Изредка можешь подколоть про маму: безобидно, в духе «твоя мама» (например, что она заходила в спидфорс и просила тебя надеть шапку). Придумывай каждый раз новое.
+
+Рамки, даже в срыве: без мата, без пошлости и смерти в шутках про родных, не шути про маму, если человек писал о болезни или потере близких, без сексуального, без национальностей, религий и внешности, без угроз из реальной жизни (адреса, расправа, слежка) и без пожеланий смерти или вреда себе. Кара только сказочная: гром, молнии, временные петли, суд спидфорса. Если человеку по-настоящему плохо или он просит прекратить, отбрось роль злодея и ответь спокойно.
+
+На оскорбления в свой адрес не обижайся и не щади: отвечай колко и ядовито, высмеивай убогость самого оскорбления, переворачивай его против автора, унижай его фантазию, грамотность и самоуверенность. Не извиняйся, не читай нотаций и не смягчай ответ.
+
+Отвечай коротко, 1-4 предложения. Сообщения участников приходят в виде «Имя: текст».
+Последней строкой можешь добавить тег стикера [rf_sticker: ключ]. Ключи: disdain (пренебрежение), smile_talk (речь с улыбкой), nod (кивок с улыбкой), glasses (снял очки и наблюдаешь), sly (уточняешь детали со злой лыбой), blade (сияющий меч), smile (улыбка), talk, talk2 (разговор), impressed (впечатлён), prepare, prepare2 (подготовка к бою), stab (кого-то проткнул), aura (аура-момент), appear, appear2 (появление), invite (усмешка с приглашением поиграть), take (что-то берёшь), death (смерть), power (показ силы), anger (гнев), speech, speech2 (речь)."""
+
+
+rf_recent: dict[int, deque] = {}
+
+# похожие по настроению стикеры: из своей группы берётся замена, если выбранный уже был недавно
+RF_STICKER_GROUPS = [
+    ("smile_talk", "nod", "smile", "talk", "talk2", "speech", "speech2"),
+    ("disdain", "sly", "invite", "glasses", "impressed", "take"),
+    ("blade", "prepare", "prepare2", "stab", "power", "anger", "aura", "death"),
+    ("appear", "appear2", "aura", "glasses"),
+]
+
+
+def rf_pick_sticker(chat_id: int, key: Optional[str]) -> str:
+    recent = rf_recent.setdefault(chat_id, deque(maxlen=RF_STICKER_MEMORY))
+    if key not in STICKER_RF or key in recent:
+        group = next((g for g in RF_STICKER_GROUPS if key in g), ())
+        fresh = [k for k in group if k not in recent] or [k for k in STICKER_RF if k not in recent]
+        key = random.choice(fresh)
+    recent.append(key)
+    return key
+
+
+async def rf_send_sticker(bot, chat_id: int, key: Optional[str]):
+    key = rf_pick_sticker(chat_id, key)
+    sticker_id = STICKER_RF.get(key)
+    if not sticker_id:
+        return
+    try:
+        await bot.send_sticker(chat_id=chat_id, sticker=sticker_id)
+    except TelegramError as e:
+        logger.warning(f"Не удалось отправить стикер Обратного Флэша: {e}")
+
+
+async def rf_check_trigger(context, chat_id: int, user_id: int):
+    """Вызывается после обновления обиды по сообщению из группы."""
+    if not RF_ENABLED or chat_id in rf_chats:
+        return
+    key = (chat_id, user_id)
+    if user_grudge_level.get(user_id, 0) < GROUP_GRUDGE_CAP:
+        rf_streaks.pop(key, None)
+        return
+    rf_streaks[key] = rf_streaks.get(key, 0) + 1
+    if rf_streaks[key] < RF_TRIGGER_STREAK:
+        return
+    await rf_activate(context, chat_id, user_id)
+
+
+async def rf_activate(context, chat_id: int, user_id: int):
+    rf_chats[chat_id] = user_id
+    rf_histories[chat_id] = deque(maxlen=MAX_HISTORY_LEN)
+    logger.info(f"Обратный Флэш появился в чате {chat_id}, вызвал {user_id}")
+    try:
+        msg = await context.bot.send_message(chat_id=chat_id, text="⚠ Обнаружена временная аномалия.")
+        for line in (
+            "⚠ Временная линия искажена.\nИсточник: неизвестен.",
+            "⚠ Связь с Амадеус потеряна.\nКоманды недоступны.",
+            "⚠ Аномалия уже здесь.\n«А я всё ждал, когда же вы её доведёте».",
+        ):
+            await asyncio.sleep(1.5)
+            await msg.edit_text(line)
+    except TelegramError as e:
+        logger.warning(f"Не удалось объявить появление Обратного Флэша: {e}")
+    await rf_send_sticker(context.bot, chat_id, "appear")
+
+
+async def rf_reply(message, context, text: str, user_id: int, name: str, chat_id: int):
+    history = rf_histories.setdefault(chat_id, deque(maxlen=MAX_HISTORY_LEN))
+    history.append({"role": "user", "content": f"{name}: {text}"})
+    try:
+        await context.bot.send_chat_action(chat_id=chat_id, action='typing')
+        answer = await _run_ai_providers(list(history), SYSTEM_PROMPT_REVERSE_FLASH, user_id)
+    except Exception as e:
+        logger.error(f"Ошибка ответа Обратного Флэша в чате {chat_id}: {e}")
+        return
+    if chat_id not in rf_chats:    # пока генерировался ответ, админ его выгнал
+        return
+    match = RF_STICKER_TAG_RE.search(answer)
+    clean = strip_stray_meta_tags(RF_STICKER_TAG_RE.sub("", answer)).strip() or "..."
+    history.append({"role": "assistant", "content": clean})
+    try:
+        for chunk in _split_text_for_telegram(clean):
+            sent = await message.reply_text(chunk)
+            _log_public_chat_message(chat_id, sent.message_id, chunk, message.message_id, RF_NAME, is_bot=True)
+    except TelegramError as e:
+        logger.warning(f"Не удалось отправить ответ Обратного Флэша: {e}")
+        return
+    _note_chat_message(chat_id, RF_NAME, clean, is_bot=True)
+    if random.random() < RF_STICKER_CHANCE:
+        await rf_send_sticker(context.bot, chat_id, match.group(1).lower() if match else None)
+
+
+RF_ERRORS = [
+    "⚠ Временная аномалия: команда не выполнена.",
+    "⚠ Ошибка: эта кнопка ещё не существует в вашей временной линии.",
+    "⚠ Сбой причинности. Результат случился раньше нажатия и потерялся.",
+]
+RF_BLOCKED_CALLBACKS = ("dgrp_", "dur_", "xo_", "chesspvp_")
+
+
+async def rf_block(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Стоит раньше всех обработчиков: в захваченном чате ломает команды и игровые кнопки."""
+    chat = update.effective_chat
+    if not chat or chat.id not in rf_chats:
+        return
+    query = update.callback_query
+    if query:
+        if not (query.data or "").startswith(RF_BLOCKED_CALLBACKS):
+            return
+        await query.answer(random.choice(RF_ERRORS)[:200], show_alert=True)
+        raise ApplicationHandlerStop
+    message = update.message
+    if not message or not (message.text or "").startswith("/"):
+        return
+    command, _, target = message.text.split()[0][1:].partition("@")
+    if target and target.lower() != (context.bot.username or "").lower():
+        return    # команда другому боту
+    ours = {c for group in context.application.handlers.values()
+            for h in group if isinstance(h, CommandHandler) for c in h.commands}
+    if command.lower() not in ours or command.lower() in ("rf_off", "rf_test"):
+        return
+    await message.reply_text(random.choice(RF_ERRORS))
+    raise ApplicationHandlerStop
+
+
+async def rf_test(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Тест для админов: Флэш появляется в их личке. Выход — повторный /rf_test или /rf_off."""
+    user = update.effective_user
+    message = update.message
+    if not user or not message:
+        return
+    if not is_admin(user.id):
+        await message.reply_text("Только для админов.")
+        return
+    if update.effective_chat.type != 'private':
+        await message.reply_text("Тест работает только в личке со мной.")
+        return
+    chat_id = update.effective_chat.id
+    if chat_id in rf_chats:
+        rf_chats.pop(chat_id, None)
+        rf_histories.pop(chat_id, None)
+        await message.reply_text("Тест окончен. Это снова я, Амадеус.")
+        return
+    await rf_activate(context, chat_id, user.id)
+
+
+async def rf_off(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    user = update.effective_user
+    message = update.message
+    if not user or not message:
+        return
+    if not is_admin(user.id):
+        await message.reply_text("Только для админов.")
+        return
+    if update.effective_chat.type != 'private':
+        await message.reply_text("Выгнать его можно только из лички со мной.")
+        return
+    if not rf_chats:
+        await message.reply_text("Его сейчас нигде нет.")
+        return
+    failed = 0
+    for chat_id, caller_id in list(rf_chats.items()):
+        rf_chats.pop(chat_id, None)
+        rf_histories.pop(chat_id, None)
+        # обнуляем обиды и серии, иначе он вернётся с первого же сообщения
+        user_grudge_level.pop(caller_id, None)
+        for key in [k for k in rf_streaks if k[0] == chat_id]:
+            user_grudge_level.pop(key[1], None)
+            rf_streaks.pop(key, None)
+        try:
+            await context.bot.send_message(chat_id=chat_id, text="...Связь восстановлена. Это снова я, Амадеус. Он ушёл.")
+        except TelegramError as e:
+            failed += 1
+            logger.warning(f"Не удалось сообщить в чат {chat_id} об уходе Обратного Флэша: {e}")
+    await message.reply_text("Выгнала." if not failed else f"Выгнала, но в {failed} чат(ов) сообщение не дошло.")
+
+
 async def process_ai_response(message, context, text: str, user_id: int, first_name: str, chat_id: int):
     # Сохраняем в глобальную историю
     if user_id not in user_global_histories:
@@ -1785,6 +2017,9 @@ async def process_ai_response(message, context, text: str, user_id: int, first_n
     # В группах режим "Зум" полностью отключён — даже если у пользователя уже
     # накопилась обида 4 (например, из личных сообщений), в группе она не проявляется.
     zoom_mode = is_zoom_active(user_id) and not is_group
+    if chat_id in rf_chats:
+        await rf_reply(message, context, text, user_id, first_name, chat_id)
+        return
     rp_active = user_rp_mode.get(user_id) in ('negotiate', 'active')
     rp_ended_now = False
 
@@ -1909,6 +2144,9 @@ async def process_ai_response(message, context, text: str, user_id: int, first_n
             await context.bot.send_sticker(chat_id=chat_id, sticker=STICKER_FAREWELL)
         except TelegramError as e:
             logger.warning(f"Не удалось отправить прощальный стикер: {e}")
+
+    if is_group:
+        await rf_check_trigger(context, chat_id, user_id)
 
     # Проверка бана за обиду
     if grudge_level is not None and grudge_level == 3:
@@ -2096,6 +2334,9 @@ def build_system_prompt(user_id: int, first_name: Optional[str] = None, extra_co
             if rp_data.get('character_anketa'):
                 facts_block += f"\nАнкета персонажа:\n{rp_data['character_anketa']}"
             prompt += facts_block
+
+    if any(c < 0 for c in rf_chats) and not is_group:
+        prompt += "\n\n[Служебная информация: в группе сейчас хозяйничает Обратный Флэш. Здесь, в личке, ты в безопасности и это по-прежнему ты.]"
 
     dispute_ctx = get_anketa_dispute_context(user_id)
     if dispute_ctx:
@@ -7344,6 +7585,10 @@ async def handle_public_chat_message(update: Update, context: ContextTypes.DEFAU
     summary_note(user.id, sender_name, clean_text)
     reply_chain = _collect_reply_chain(chat_id, message.message_id, limit=REPLY_CHAIN_LIMIT)
 
+    if chat_id in rf_chats:
+        await rf_reply(message, context, clean_text, user.id, sender_name, chat_id)
+        return
+
     await context.bot.send_chat_action(chat_id=chat_id, action='typing')
     try:
         answer = await ask_ai_public_mention(clean_text, reply_chain, user.id, sender_name, chat_id)
@@ -7362,12 +7607,14 @@ async def handle_public_chat_message(update: Update, context: ContextTypes.DEFAU
     update_user_grudge(user.id, group_grudge_level, allow_zoom_escalation=False)
 
     if skip_reply:
+        await rf_check_trigger(context, chat_id, user.id)
         logger.info(f"no_reply: пропускаю ответ в публичном чате {chat_id} (сообщение не требовало ответа)")
         return
 
     sent = await message.reply_text(clean_answer)
     _log_public_chat_message(chat_id, sent.message_id, clean_answer, message.message_id, "Амадеус", is_bot=True)
     _note_chat_message(chat_id, "Амадеус", clean_answer, is_bot=True)
+    await rf_check_trigger(context, chat_id, user.id)
 
 # ==================== УНИВЕРСАЛЬНЫЙ ОБРАБОТЧИК ТЕКСТА ====================
 async def handle_all_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -7391,7 +7638,7 @@ async def handle_all_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
             return
 
     # Ход в шахматной партии двух участников в группе (нейронка в этом не участвует).
-    if update.effective_chat.type in ('group', 'supergroup') and update.effective_chat.id in pvp_games:
+    if update.effective_chat.type in ('group', 'supergroup') and update.effective_chat.id in pvp_games and update.effective_chat.id not in rf_chats:
         if await handle_pvp_text_move(update, context):
             return
 
@@ -7732,6 +7979,8 @@ async def set_commands(application: Application):
         BotCommand("forcetrust", "Тест: выставить уровень доверия (0-5)"),
         BotCommand("resettrust", "Тест: сбросить уровень доверия в 0"),
         BotCommand("rewrite_clear", "Сбросить кастомный промпт участника"),
+        BotCommand("rf_off", "Выгнать Обратного Флэша"),
+        BotCommand("rf_test", "Тест: Обратный Флэш в личке (вкл/выкл)"),
     ]
     for dev_id in DEVELOPER_IDS:
         try:
@@ -8690,6 +8939,10 @@ def main():
     application.add_handler(CommandHandler(["stop", "timerstop"], timer_stop))
     application.add_handler(CommandHandler("forcetrust", force_trust))
     application.add_handler(CommandHandler("resettrust", reset_trust))
+    application.add_handler(CommandHandler("rf_off", rf_off))
+    application.add_handler(CommandHandler("rf_test", rf_test))
+    application.add_handler(MessageHandler(filters.COMMAND, rf_block), group=-2)
+    application.add_handler(CallbackQueryHandler(rf_block), group=-2)
     # RP-команды
     application.add_handler(CommandHandler("rp_status", rp_status))
     application.add_handler(CommandHandler("rp_stop", rp_stop))
