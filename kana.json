@@ -1,0 +1,12 @@
+{"packs": [
+{"id": "vowels", "title": "Гласные", "default": true, "items": [{"hira": "あ", "kata": "ア", "ru": "а"}, {"hira": "い", "kata": "イ", "ru": "и"}, {"hira": "う", "kata": "ウ", "ru": "у"}, {"hira": "え", "kata": "エ", "ru": "э"}, {"hira": "お", "kata": "オ", "ru": "о"}]},
+{"id": "k", "title": "Ряд K", "default": true, "items": [{"hira": "か", "kata": "カ", "ru": "ка"}, {"hira": "き", "kata": "キ", "ru": "ки"}, {"hira": "く", "kata": "ク", "ru": "ку"}, {"hira": "け", "kata": "ケ", "ru": "кэ"}, {"hira": "こ", "kata": "コ", "ru": "ко"}]},
+{"id": "s", "title": "Ряд S", "default": true, "items": [{"hira": "さ", "kata": "サ", "ru": "са"}, {"hira": "し", "kata": "シ", "ru": "си"}, {"hira": "す", "kata": "ス", "ru": "су"}, {"hira": "せ", "kata": "セ", "ru": "сэ"}, {"hira": "そ", "kata": "ソ", "ru": "со"}]},
+{"id": "t", "title": "Ряд T", "default": false, "items": [{"hira": "た", "kata": "タ", "ru": "та"}, {"hira": "ち", "kata": "チ", "ru": "ти"}, {"hira": "つ", "kata": "ツ", "ru": "цу"}, {"hira": "て", "kata": "テ", "ru": "тэ"}, {"hira": "と", "kata": "ト", "ru": "то"}]},
+{"id": "n", "title": "Ряд N", "default": false, "items": [{"hira": "な", "kata": "ナ", "ru": "на"}, {"hira": "に", "kata": "ニ", "ru": "ни"}, {"hira": "ぬ", "kata": "ヌ", "ru": "ну"}, {"hira": "ね", "kata": "ネ", "ru": "нэ"}, {"hira": "の", "kata": "ノ", "ru": "но"}]},
+{"id": "h", "title": "Ряд H", "default": false, "items": [{"hira": "は", "kata": "ハ", "ru": "ха"}, {"hira": "ひ", "kata": "ヒ", "ru": "хи"}, {"hira": "ふ", "kata": "フ", "ru": "фу"}, {"hira": "へ", "kata": "ヘ", "ru": "хэ"}, {"hira": "ほ", "kata": "ホ", "ru": "хо"}]},
+{"id": "m", "title": "Ряд M", "default": false, "items": [{"hira": "ま", "kata": "マ", "ru": "ма"}, {"hira": "み", "kata": "ミ", "ru": "ми"}, {"hira": "む", "kata": "ム", "ru": "му"}, {"hira": "め", "kata": "メ", "ru": "мэ"}, {"hira": "も", "kata": "モ", "ru": "мо"}]},
+{"id": "y", "title": "Ряд Y", "default": false, "items": [{"hira": "や", "kata": "ヤ", "ru": "я"}, {"hira": "ゆ", "kata": "ユ", "ru": "ю"}, {"hira": "よ", "kata": "ヨ", "ru": "ё"}]},
+{"id": "r", "title": "Ряд R", "default": false, "items": [{"hira": "ら", "kata": "ラ", "ru": "ра"}, {"hira": "り", "kata": "リ", "ru": "ри"}, {"hira": "る", "kata": "ル", "ru": "ру"}, {"hira": "れ", "kata": "レ", "ru": "рэ"}, {"hira": "ろ", "kata": "ロ", "ru": "ро"}]},
+{"id": "w", "title": "W и ん", "default": false, "items": [{"hira": "わ", "kata": "ワ", "ru": "ва"}, {"hira": "を", "kata": "ヲ", "ru": "о (частица)"}, {"hira": "ん", "kata": "ン", "ru": "н"}]}
+]}
