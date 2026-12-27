@@ -25,6 +25,7 @@ from sqlalchemy.orm import Session, sessionmaker, relationship, declarative_base
 from sqlalchemy.types import TypeDecorator
 
 from telegram import ChatMember, Update, Message, InlineKeyboardButton, InlineKeyboardMarkup, BotCommand, BotCommandScopeDefault, BotCommandScopeChat, InputMediaPhoto, MessageEntity, InlineQueryResultArticle, InputTextMessageContent, InputMediaVideo, InputMediaDocument
+import kana
 from telegram.ext import (
     Application,
     CommandHandler,
@@ -8924,6 +8925,8 @@ def main():
     application.add_handler(CommandHandler("anketa", anketa))
     application.add_handler(CommandHandler("send_anketa", send_anketa))
     application.add_handler(CallbackQueryHandler(anketa_format_callback, pattern="^anketafmt_"))
+    for handler in kana.handlers(is_admin, unknown):
+        application.add_handler(handler)
     application.add_handler(CommandHandler("anketa_review", anketa_review))
     application.add_handler(CommandHandler("cancel", cancel))
     application.add_handler(CommandHandler("rules", rules))
